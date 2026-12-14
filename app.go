@@ -47,6 +47,8 @@ var translations = map[string]map[string]string{
 		"webp_nostitch_fallback": "An image is larger than WebP's limit — stitching normally instead.",
 		"error_invalid_input":    "Please enter valid numbers for width, height, and quality.",
 		"error_watermark_path":   "Please select a valid PNG watermark image.",
+		"error_banner_empty":     "Please select at least an intro or outro banner image.",
+		"error_banner_path":      "Selected banner image file was not found.",
 		"error_unexpected":       "An unexpected error occurred: %s",
 		"status_slicing":         "Slicing...",
 		"status_stitching":       "Stitching...",
@@ -75,6 +77,8 @@ var translations = map[string]map[string]string{
 		"webp_nostitch_fallback": "یک تصویر بزرگ‌تر از حد مجاز WebP است؛ به‌جای حالت بدون چسباندن، به‌صورت عادی چسبانده می‌شود.",
 		"error_invalid_input":    "لطفاً برای عرض، ارتفاع و کیفیت عددهای معتبر وارد کنید.",
 		"error_watermark_path":   "لطفاً یک تصویر واترمارک PNG معتبر انتخاب کنید.",
+		"error_banner_empty":     "لطفاً حداقل یک تصویر بنر ابتدا یا انتها انتخاب کنید.",
+		"error_banner_path":      "فایل تصویر بنر انتخاب‌شده پیدا نشد.",
 		"error_unexpected":       "خطای غیرمنتظره‌ای رخ داد: %s",
 		"status_slicing":         "برش...",
 		"status_stitching":       "چسباندن...",
@@ -135,6 +139,7 @@ type App struct {
 	lastOutput           string
 	jsSink               func(js string) // tests capture the scripts sent to the page here
 	windowShown          int32           // set once the window has been revealed
+	windowCloaked        int32           // set when DWM cloaking pre-renders the window off-screen
 	jobsMu               sync.Mutex
 	jobs                 *queue.Queue
 	queueActive          int32
@@ -215,9 +220,16 @@ func NewApp() *App {
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	a.fitWindowToScreen(ctx)
-	// The window stays hidden until the frontend has applied the saved settings
-	// (see ShowWindow). Show it regardless if that never happens.
-	time.AfterFunc(startupShowDeadline, a.showWindowOnce)
+	a.UpdateWindowShape()
+	// On Windows, cloak the window via DWM and mark it WS_VISIBLE so WebView2
+	// composites the initial frame off-screen instead of flashing black on show.
+	if cloakWindowForPreRender() {
+		atomic.StoreInt32(&a.windowCloaked, 1)
+	}
+	// The window stays hidden/cloaked until the frontend has applied the saved
+	// settings and WebView2 has committed its first GPU frame (see ShowWindow).
+	// Reveal it regardless if that never happens.
+	time.AfterFunc(startupShowDeadline, func() { a.revealWindow(false) })
 	wailsRuntime.WindowExecJS(ctx, fmt.Sprintf("window.__APP_VERSION__ = '%s'; if (typeof applyAppVersion === 'function') applyAppVersion('%s');", constants.Version, constants.Version))
 	// File drops are registered by the frontend (setupDragAndDrop in script.js):
 	// Wails only resolves dropped file paths on Windows once the JS runtime's
@@ -279,6 +291,10 @@ func (a *App) defaultSettings() map[string]interface{} {
 		"watermark_count":       1,
 		"watermark_edge":        "right",
 		"watermark_margin":      0,
+		"banner_enabled":        false,
+		"intro_banner_path":     "",
+		"outro_banner_path":     "",
+		"banner_mode":           "separate",
 		"presets":               []interface{}{},
 		"default_preset":        nil,
 	}
@@ -598,6 +614,11 @@ func (a *App) applySettingsToDOM(settings map[string]interface{}) {
 	presetsJSON := marshalJSONAscii(settings["presets"])
 	defaultPresetJSON := marshalJSONAscii(settings["default_preset"])
 
+	revealFallbackMs := 120
+	if atomic.LoadInt32(&a.windowCloaked) == 1 {
+		revealFallbackMs = 300
+	}
+
 	js := fmt.Sprintf(`
 		(function() {
 			var s = %s;
@@ -636,6 +657,10 @@ func (a *App) applySettingsToDOM(settings map[string]interface{}) {
 			setVal('watermark-count', s.watermark_count || 1);
 			setVal('watermark-edge', s.watermark_edge || 'right');
 			setVal('watermark-margin', s.watermark_margin || 0);
+			setChecked('banner-enabled', s.banner_enabled);
+			setVal('intro-banner-path', s.intro_banner_path || '');
+			setVal('outro-banner-path', s.outro_banner_path || '');
+			setVal('banner-mode', s.banner_mode || 'separate');
 
 			if (typeof setTheme === 'function') setTheme(s.theme || 'blue');
 			if (s.custom_theme_color && typeof applyCustomTheme === 'function') applyCustomTheme(s.custom_theme_color);
@@ -643,22 +668,49 @@ func (a *App) applySettingsToDOM(settings map[string]interface{}) {
 
 			// Re-affirm select values after setLanguage to prevent any browser option translation reset
 			setVal('watermark-edge', s.watermark_edge || 'right');
+			setVal('banner-mode', s.banner_mode || 'separate');
 
 			if (typeof refreshSaveLocationState === 'function') refreshSaveLocationState();
 			if (typeof toggleWatermarkOptions === 'function') toggleWatermarkOptions();
+			if (typeof toggleBannerOptions === 'function') toggleBannerOptions();
 			if (typeof refreshFilenamePreview === 'function') refreshFilenamePreview();
 
 			if (typeof showTab === 'function') showTab(s.selected_tab || 'process');
 			if (typeof syncFormatDropdown === 'function') syncFormatDropdown();
 			if (typeof initPresets === 'function') initPresets(%s, %s);
 
-			// Everything is in place: only now let the window appear, so the theme,
-			// language and layout never visibly change under the user.
-			setTimeout(function() {
-				if (window.pywebview && window.pywebview.api && window.pywebview.api.show_window) window.pywebview.api.show_window();
-			}, 80);
+			// Everything is in place: wait for page load (after Wails's navigationCompleted
+			// show), local fonts, and two animation frames so WebView2 has committed a
+			// fully painted frame before we uncloak/reveal the window.
+			(function revealWhenPainted() {
+				var revealed = false;
+				function show() {
+					if (revealed) return;
+					revealed = true;
+					if (window.pywebview && window.pywebview.api && window.pywebview.api.show_window) {
+						window.pywebview.api.show_window();
+					}
+				}
+				function afterLoad() {
+					setTimeout(show, %d);
+					var fontsReady = (document.fonts && document.fonts.ready)
+						? Promise.race([document.fonts.ready, new Promise(function(resolve) { setTimeout(resolve, 300); })])
+						: Promise.resolve();
+					fontsReady.then(function() {
+						requestAnimationFrame(function() {
+							requestAnimationFrame(show);
+						});
+					});
+				}
+				if (document.readyState === 'complete') {
+					afterLoad();
+				} else {
+					window.addEventListener('load', afterLoad, { once: true });
+					setTimeout(afterLoad, 1000);
+				}
+			})();
 		})();
-	`, sJSON, presetsJSON, defaultPresetJSON)
+	`, sJSON, presetsJSON, defaultPresetJSON, revealFallbackMs)
 
 	a.execJS(js)
 }
@@ -678,6 +730,20 @@ func (a *App) SelectWatermarkFile() string {
 		Title: "Select Watermark PNG",
 		Filters: []wailsRuntime.FileFilter{
 			{DisplayName: "PNG Image (*.png)", Pattern: "*.png"},
+			{DisplayName: "All Files (*.*)", Pattern: "*.*"},
+		},
+	})
+	if err != nil {
+		return ""
+	}
+	return res
+}
+
+func (a *App) SelectBannerFile() string {
+	res, err := wailsRuntime.OpenFileDialog(a.ctx, wailsRuntime.OpenDialogOptions{
+		Title: "Select Banner Image",
+		Filters: []wailsRuntime.FileFilter{
+			{DisplayName: "Images (*.png;*.jpg;*.jpeg;*.webp;*.avif;*.psd)", Pattern: "*.png;*.jpg;*.jpeg;*.jfif;*.webp;*.avif;*.psd"},
 			{DisplayName: "All Files (*.*)", Pattern: "*.*"},
 		},
 	})
@@ -846,7 +912,28 @@ func (a *App) ShowWindow() {
 // nothing, so the startup deadline cannot pull a window the user has already
 // minimised back onto the screen.
 func (a *App) showWindowOnce() {
+	a.revealWindow(true)
+}
+
+func (a *App) revealWindow(waitPaint bool) {
 	if a.ctx != nil && atomic.CompareAndSwapInt32(&a.windowShown, 0, 1) {
+		cloaked := atomic.LoadInt32(&a.windowCloaked) == 1
+		if cloaked {
+			if waitPaint {
+				waitForWindowPaint(2000 * time.Millisecond)
+			}
+			// Restore taskbar button style while still cloaked, show via Wails,
+			// wait for the warm surface to re-present (~30-60ms), then uncloak.
+			restoreTaskbarStyleWhileCloaked()
+			a.UpdateWindowShape()
+			wailsRuntime.WindowShow(a.ctx)
+			if waitPaint {
+				waitForWindowPaint(400 * time.Millisecond)
+			}
+			uncloakWindow()
+			return
+		}
+		a.UpdateWindowShape()
 		wailsRuntime.WindowShow(a.ctx)
 	}
 }
@@ -1124,6 +1211,36 @@ func (a *App) runJob(params map[string]interface{}, inQueue bool) queue.Result {
 		}
 	}
 
+	// Intro / Outro banner check
+	bannerEnabled, _ := params["banner_enabled"].(bool)
+	introBannerPath, _ := params["intro_banner_path"].(string)
+	outroBannerPath, _ := params["outro_banner_path"].(string)
+	introBannerPath = strings.TrimSpace(introBannerPath)
+	outroBannerPath = strings.TrimSpace(outroBannerPath)
+	bannerMode, _ := params["banner_mode"].(string)
+	if strings.ToLower(strings.TrimSpace(bannerMode)) == "stitch" {
+		bannerMode = "stitch"
+	} else {
+		bannerMode = "separate"
+	}
+	if bannerEnabled {
+		if introBannerPath == "" && outroBannerPath == "" {
+			a.showError(getMsg("error_banner_empty", lang), true)
+			a.changeStatusText(getMsg("error_valid_dir", lang))
+			return failed(getMsg("error_banner_empty", lang))
+		}
+		for _, bp := range []string{introBannerPath, outroBannerPath} {
+			if bp == "" {
+				continue
+			}
+			if _, err := os.Stat(bp); err != nil {
+				a.showError(getMsg("error_banner_path", lang), true)
+				a.changeStatusText(getMsg("error_valid_dir", lang))
+				return failed(getMsg("error_banner_path", lang))
+			}
+		}
+	}
+
 	// Update UI watermark step visibility
 	a.execJS(fmt.Sprintf("if (typeof setWatermarkStepVisible === 'function') setWatermarkStepVisible(%t);", wmEnabled))
 
@@ -1261,6 +1378,10 @@ func (a *App) runJob(params map[string]interface{}, inQueue bool) queue.Result {
 			WatermarkEdge:         wmEdge,
 			WatermarkWidthPercent: 0,
 			WatermarkMargin:       wmMargin,
+			BannerEnabled:         bannerEnabled,
+			IntroBannerPath:       introBannerPath,
+			OutroBannerPath:       outroBannerPath,
+			BannerMode:            bannerMode,
 			Controller:            a.getController(),
 			ProgressCallback: func(pct float64, curr, total int, item string) {
 				a.changeProgress(pct)
@@ -1406,6 +1527,10 @@ func (a *App) runJob(params map[string]interface{}, inQueue bool) queue.Result {
 				WatermarkEdge:         wmEdge,
 				WatermarkWidthPercent: 0,
 				WatermarkMargin:       wmMargin,
+				BannerEnabled:         bannerEnabled,
+				IntroBannerPath:       introBannerPath,
+				OutroBannerPath:       outroBannerPath,
+				BannerMode:            bannerMode,
 				Controller:            a.getController(),
 				ProgressCallback: func(pct float64, curr, total int, item string) {
 					overallPct := (float64(idx)/float64(totalFolders))*100.0 + (pct / float64(totalFolders))
