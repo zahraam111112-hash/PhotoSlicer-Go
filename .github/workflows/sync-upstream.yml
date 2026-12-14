@@ -1,0 +1,77 @@
+name: sync-upstream
+
+# Keep this fork within a day of esmail-mkh/PhotoSlicer-Go.
+# master follows upstream (this workflow file is its only extra commit);
+# feature/server-headless merges upstream with our headless/AI-stripped patch,
+# keeping our side on conflicts so the enhancer package stays deleted.
+
+on:
+  schedule:
+    - cron: "17 3 * * *"   # daily, 03:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+          fetch-depth: 0
+
+      - name: Prepare
+        run: |
+          git config user.name "upstream-sync"
+          git config user.email "upstream-sync@users.noreply.github.com"
+          git remote add upstream https://github.com/esmail-mkh/PhotoSlicer-Go.git 2>/dev/null || true
+          git fetch origin master feature/server-headless
+          git fetch upstream master
+
+      - name: Sync master with upstream
+        run: |
+          git checkout -B master origin/master
+          git merge --no-edit -X theirs upstream/master
+          git push origin master
+
+      - name: Merge upstream into the headless branch
+        id: merge
+        run: |
+          git checkout -B feature/server-headless origin/feature/server-headless
+          if git merge --no-edit -X ours upstream/master; then
+            echo "merged=true" >> "$GITHUB_OUTPUT"
+          else
+            # -X ours resolves content hunks but not modify/delete. Keep our
+            # side everywhere: our file if we have it, our deletion otherwise.
+            for f in $(git diff --name-only --diff-filter=U); do
+              if git cat-file -e ":2:$f" 2>/dev/null; then
+                git checkout --ours -- "$f" && git add -- "$f"
+              else
+                git rm -q -- "$f"
+              fi
+            done
+            if [ -z "$(git diff --name-only --diff-filter=U)" ]; then
+              git commit -q --no-edit
+              echo "merged=true" >> "$GITHUB_OUTPUT"
+            else
+              git merge --abort || true
+              echo "merged=false" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
+      - name: Push merged branch
+        if: steps.merge.outputs.merged == 'true'
+        run: git push origin HEAD:feature/server-headless
+
+      - name: Report a real conflict
+        if: steps.merge.outputs.merged != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh issue create \
+            --title "upstream sync conflict $(date -u +%F)" \
+            --body "Merging esmail-mkh/PhotoSlicer-Go master into feature/server-headless failed even after keeping our side of every conflict. Run it by hand in a checkout of this branch." || true
+          exit 1
