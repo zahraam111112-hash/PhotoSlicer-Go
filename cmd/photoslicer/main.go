@@ -46,6 +46,9 @@ type options struct {
 	wmCount    int
 	wmEdge     string
 	wmMargin   int
+	introPath  string
+	outroPath  string
+	bannerMode string
 	batch      bool
 	single     bool
 	listOnly   bool
@@ -84,6 +87,9 @@ func run(args []string) error {
 	fs.IntVar(&o.wmCount, "wm-count", 1, "watermark instances per slice (1-10)")
 	fs.StringVar(&o.wmEdge, "wm-edge", "left", "watermark edge: left or right")
 	fs.IntVar(&o.wmMargin, "wm-margin", 0, "watermark distance from the edge in pixels")
+	fs.StringVar(&o.introPath, "intro", "", "intro banner image path (enables banners)")
+	fs.StringVar(&o.outroPath, "outro", "", "outro banner image path (enables banners)")
+	fs.StringVar(&o.bannerMode, "banner-mode", "separate", "banner placement: separate or stitch")
 	fs.BoolVar(&o.batch, "batch", false, "treat the input folder's subfolders as chapters")
 	fs.BoolVar(&o.single, "single", false, "treat the input folder as one chapter")
 	fs.BoolVar(&o.listOnly, "list", false, "print the chapters that would be processed and exit")
@@ -174,6 +180,10 @@ func run(args []string) error {
 			WatermarkCount:        o.wmCount,
 			WatermarkEdge:         o.wmEdge,
 			WatermarkMargin:       o.wmMargin,
+			BannerEnabled:         o.introPath != "" || o.outroPath != "",
+			IntroBannerPath:       o.introPath,
+			OutroBannerPath:       o.outroPath,
+			BannerMode:            o.bannerMode,
 			Controller:            controller,
 			ProgressCallback:      progress.update,
 			WebpFallbackCallback:  func() { progress.note("webp: falling back to stitched mode (image too tall for WebP)") },
@@ -242,8 +252,22 @@ func validate(o *options) error {
 			return fmt.Errorf("watermark image not found: %s", o.wmPath)
 		}
 	}
+	switch strings.ToLower(o.bannerMode) {
+	case "separate", "stitch":
+	default:
+		return fmt.Errorf("-banner-mode must be separate or stitch")
+	}
+	for name, p := range map[string]string{"intro": o.introPath, "outro": o.outroPath} {
+		if p == "" {
+			continue
+		}
+		if fi, err := os.Stat(p); err != nil || fi.IsDir() {
+			return fmt.Errorf("%s banner image not found: %s", name, p)
+		}
+	}
 	o.format = strings.ToLower(o.format)
 	o.wmEdge = strings.ToLower(o.wmEdge)
+	o.bannerMode = strings.ToLower(o.bannerMode)
 	return nil
 }
 
@@ -411,6 +435,8 @@ Examples:
   photoslicer -in ./chapter-01.pdf -out ./Results -pdf
   photoslicer -in ./series -out ./Results -batch -format jpg -zip
   photoslicer -in ./series -list          # show what would be processed
+  photoslicer -in ./chapter-01 -watermark wm.png -wm-count 2 -wm-edge right
+  photoslicer -in ./chapter-01 -intro intro.png -outro outro.png -banner-mode stitch
 
 Options:
 `, constants.Version)
