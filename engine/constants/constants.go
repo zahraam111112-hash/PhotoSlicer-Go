@@ -23,6 +23,7 @@ var SupportedExtensions = map[string]bool{
 	"jpeg": true,
 	"jfif": true,
 	"png":  true,
+	"gif":  true,
 	"webp": true,
 	"avif": true,
 	"psd":  true,
