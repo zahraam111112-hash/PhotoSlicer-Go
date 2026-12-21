@@ -51,7 +51,7 @@ It automates the entire webtoon production workflow: seamless vertical stitching
   * ⚡ **Fast Clean (CPU):** Built-in restore & 2x upscale for comics, no GPU needed: removes JPEG noise, realigns colour to the ink lines and sharpens outlines and text without halos, across all CPU cores.
   * 🔥 **Real-ESRGAN (GPU):** State-of-the-art AI upscaler powered by NCNN Vulkan to upscale and clarify low-resolution artwork.
   * 🎮 **Automatic Hardware Detection:** Scans dedicated GPU & VRAM on startup to automatically select Real-ESRGAN for capable systems (>= 2GB VRAM), with an on-demand Auto Detect button in Settings.
-* **Format Mastery:** Supports input from **JPG, JFIF, PNG, WEBP, AVIF,** and layered **PSD** files.
+* **Format Mastery:** Supports input from **JPG, JFIF, PNG, GIF, WEBP, AVIF,** and layered **PSD** files.
 * **PDF Input:** Choose a **PDF / ZIP / CBZ** file with the file button, drop it onto the source field, or paste its path. Folders containing PDFs work in batch mode too. Embedded images retain their original resolution; image-free pages render at **144 DPI**, including those in mixed documents. PDFium is embedded in the application, so no extra tools are required. Password-protected PDFs are not supported.
 * **Multi-Mode Processing:**
   * **Single Mode:** Point to a folder of images to process a single chapter.

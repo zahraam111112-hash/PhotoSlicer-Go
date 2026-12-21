@@ -272,6 +272,8 @@ func TestCountImagesInArchive(t *testing.T) {
 	_, _ = f2.Write(imgBytes)
 	f3, _ := w.Create("003.jfif")
 	_, _ = f3.Write(imgBytes)
+	fGif, _ := w.Create("004.gif")
+	_, _ = fGif.Write(imgBytes)
 	f4, _ := w.Create("notes.txt")
 	_, _ = f4.Write([]byte("not an image"))
 	f5, _ := w.Create("__MACOSX/._001.jpg")
@@ -284,8 +286,8 @@ func TestCountImagesInArchive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CountImagesInArchive failed: %v", err)
 	}
-	if count != 3 {
-		t.Errorf("expected 3 images, got %d", count)
+	if count != 4 {
+		t.Errorf("expected 4 images, got %d", count)
 	}
 }
 

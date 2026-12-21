@@ -789,7 +789,7 @@ func (a *App) SelectBannerFile() string {
 	res, err := wailsRuntime.OpenFileDialog(a.ctx, wailsRuntime.OpenDialogOptions{
 		Title: "Select Banner Image",
 		Filters: []wailsRuntime.FileFilter{
-			{DisplayName: "Images (*.png;*.jpg;*.jpeg;*.webp;*.avif;*.psd)", Pattern: "*.png;*.jpg;*.jpeg;*.jfif;*.webp;*.avif;*.psd"},
+			{DisplayName: "Images (*.png;*.jpg;*.jpeg;*.gif;*.webp;*.avif;*.psd)", Pattern: "*.png;*.jpg;*.jpeg;*.jfif;*.gif;*.webp;*.avif;*.psd"},
 			{DisplayName: "All Files (*.*)", Pattern: "*.*"},
 		},
 	})

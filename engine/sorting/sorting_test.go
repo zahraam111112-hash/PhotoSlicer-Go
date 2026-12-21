@@ -139,3 +139,27 @@ func TestGetAllImagesDirectoryWithJFIF(t *testing.T) {
 		t.Errorf("unexpected image list order: %v", imgs)
 	}
 }
+
+func TestGetAllImagesDirectoryWithGIF(t *testing.T) {
+	tempDir := t.TempDir()
+	gifFile := filepath.Join(tempDir, "01.gif")
+	jpgFile := filepath.Join(tempDir, "02.jpg")
+	txtFile := filepath.Join(tempDir, "readme.txt")
+
+	_ = os.WriteFile(gifFile, []byte("fake"), 0644)
+	_ = os.WriteFile(jpgFile, []byte("fake"), 0644)
+	_ = os.WriteFile(txtFile, []byte("ignore"), 0644)
+
+	imgs, err := GetAllImagesDirectory(tempDir)
+	if err != nil {
+		t.Fatalf("GetAllImagesDirectory failed: %v", err)
+	}
+
+	if len(imgs) != 2 {
+		t.Fatalf("expected 2 images (gif and jpg), got %d: %v", len(imgs), imgs)
+	}
+
+	if imgs[0] != gifFile || imgs[1] != jpgFile {
+		t.Errorf("unexpected image list order: %v", imgs)
+	}
+}

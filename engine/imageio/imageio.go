@@ -6,6 +6,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image"
+	"image/draw"
+	"image/gif"
 	stdjpeg "image/jpeg"
 	"image/png"
 	"io"
@@ -76,6 +78,13 @@ func OpenImageRobust(path string) (image.Image, error) {
 		}
 		_, _ = f.Seek(0, 0)
 	}
+	if ext == ".gif" {
+		img, err := decodeGIF(f)
+		if err == nil {
+			return img, nil
+		}
+		_, _ = f.Seek(0, 0)
+	}
 	if ext == ".webp" {
 		img, err := webp.Decode(f)
 		if err == nil {
@@ -96,6 +105,32 @@ func OpenImageRobust(path string) (image.Image, error) {
 		return nil, fmt.Errorf("failed to decode image %s: %w", path, err)
 	}
 	return img, nil
+}
+
+// decodeGIF decodes the first frame of a GIF and normalizes it to the GIF's
+// logical screen bounds when frame 0 is a smaller or offset sub-rectangle, so
+// OpenImageRobust and GetImageSizeFast always agree on dimensions.
+func decodeGIF(f *os.File) (image.Image, error) {
+	cfg, err := gif.DecodeConfig(f)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	frame, err := gif.Decode(bufio.NewReaderSize(f, 64*1024))
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Width > 0 && cfg.Height > 0 {
+		target := image.Rect(0, 0, cfg.Width, cfg.Height)
+		if frame.Bounds() != target {
+			canvas := image.NewRGBA(target)
+			draw.Draw(canvas, frame.Bounds(), frame, frame.Bounds().Min, draw.Src)
+			return canvas, nil
+		}
+	}
+	return frame, nil
 }
 
 // GetImageSizeFast gets image dimensions without loading full pixel data into memory.
