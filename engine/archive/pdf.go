@@ -239,7 +239,7 @@ func loadImageAsJpegBytes(path string) ([]byte, int, int, string, error) {
 		}
 	}
 
-	// Other formats (PNG, WebP, AVIF, PSD composite) or fallback: decode to image and normalize
+	// Other formats (PNG, GIF, WebP, AVIF, PSD composite) or fallback: decode to image and normalize
 	img, err := imageio.OpenImageRobust(path)
 	if err != nil {
 		return nil, 0, 0, "", err

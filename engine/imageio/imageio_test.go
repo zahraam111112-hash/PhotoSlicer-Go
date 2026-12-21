@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
+	"image/gif"
 	"image/jpeg"
 	"image/png"
 	"os"
@@ -73,6 +74,23 @@ func createTestJpeg(path string, w, h int) error {
 	return jpeg.Encode(f, img, &jpeg.Options{Quality: 90})
 }
 
+func createTestGif(path string, w, h int) error {
+	pal := color.Palette{
+		color.RGBA{R: 255, G: 255, B: 255, A: 255},
+		color.RGBA{R: 40, G: 120, B: 220, A: 255},
+	}
+	img := image.NewPaletted(image.Rect(0, 0, w, h), pal)
+	for i := range img.Pix {
+		img.Pix[i] = 1
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return gif.Encode(f, img, nil)
+}
+
 func TestOpenImageRobustFormats(t *testing.T) {
 	tempDir := t.TempDir()
 
@@ -89,6 +107,11 @@ func TestOpenImageRobustFormats(t *testing.T) {
 	jfifPath := filepath.Join(tempDir, "test.jfif")
 	if err := createTestJpeg(jfifPath, 115, 85); err != nil {
 		t.Fatalf("failed to create jfif: %v", err)
+	}
+
+	gifPath := filepath.Join(tempDir, "test.gif")
+	if err := createTestGif(gifPath, 105, 95); err != nil {
+		t.Fatalf("failed to create gif: %v", err)
 	}
 
 	webpPath := filepath.Join(tempDir, "test.webp")
@@ -111,6 +134,7 @@ func TestOpenImageRobustFormats(t *testing.T) {
 		{"PNG", pngPath, 100, 150},
 		{"JPEG", jpgPath, 120, 80},
 		{"JFIF", jfifPath, 115, 85},
+		{"GIF", gifPath, 105, 95},
 		{"WEBP", webpPath, 90, 110},
 		{"PSD", psdPath, 70, 95},
 	}
@@ -652,6 +676,84 @@ func TestOpenImageRobustRejectsTruncatedJPEG(t *testing.T) {
 	}
 	if _, err := OpenImageRobust(truncated); err == nil {
 		t.Fatalf("expected error decoding truncated JPEG, got nil")
+	}
+}
+
+func TestOpenImageAndGetSizeGIFEdgeCases(t *testing.T) {
+	dir := t.TempDir()
+
+	// 1. Multi-frame animated GIF where frame 0 is an offset sub-rectangle inside
+	// a larger logical screen. GetImageSizeFast and OpenImageRobust must agree on
+	// the logical screen dimensions and place frame 0 at its offset.
+	pal := color.Palette{
+		color.RGBA{R: 0, G: 0, B: 0, A: 0},       // transparent
+		color.RGBA{R: 220, G: 40, B: 60, A: 255}, // red
+		color.RGBA{R: 30, G: 180, B: 90, A: 255}, // green
+	}
+	frame0 := image.NewPaletted(image.Rect(10, 20, 50, 60), pal)
+	for i := range frame0.Pix {
+		frame0.Pix[i] = 1
+	}
+	frame1 := image.NewPaletted(image.Rect(0, 0, 100, 80), pal)
+	for i := range frame1.Pix {
+		frame1.Pix[i] = 2
+	}
+	animPath := filepath.Join(dir, "animated_subrect.gif")
+	f, err := os.Create(animPath)
+	if err != nil {
+		t.Fatalf("failed to create animated gif: %v", err)
+	}
+	err = gif.EncodeAll(f, &gif.GIF{
+		Image: []*image.Paletted{frame0, frame1},
+		Delay: []int{10, 10},
+		Config: image.Config{
+			ColorModel: pal,
+			Width:      100,
+			Height:     80,
+		},
+	})
+	_ = f.Close()
+	if err != nil {
+		t.Fatalf("failed to encode animated gif: %v", err)
+	}
+
+	w, h, err := GetImageSizeFast(animPath)
+	if err != nil {
+		t.Fatalf("GetImageSizeFast failed on animated gif: %v", err)
+	}
+	if w != 100 || h != 80 {
+		t.Fatalf("expected logical screen 100x80, got %dx%d", w, h)
+	}
+
+	img, err := OpenImageRobust(animPath)
+	if err != nil {
+		t.Fatalf("OpenImageRobust failed on animated gif: %v", err)
+	}
+	if b := img.Bounds(); b.Dx() != 100 || b.Dy() != 80 {
+		t.Fatalf("expected normalized bounds 100x80, got %v", b)
+	}
+	// Inside frame 0 rect should be red; outside should be transparent until flattened.
+	r, g, bl, a := img.At(25, 35).RGBA()
+	if r>>8 != 220 || g>>8 != 40 || bl>>8 != 60 || a>>8 != 255 {
+		t.Errorf("unexpected pixel inside frame 0: rgba=(%d,%d,%d,%d)", r>>8, g>>8, bl>>8, a>>8)
+	}
+	flat := FlattenToRGB(img)
+	fr, fg, fb, fa := flat.At(2, 2).RGBA()
+	if fr>>8 != 255 || fg>>8 != 255 || fb>>8 != 255 || fa>>8 != 255 {
+		t.Errorf("expected transparent background to flatten to white, got rgba=(%d,%d,%d,%d)", fr>>8, fg>>8, fb>>8, fa>>8)
+	}
+
+	// 2. Misnamed GIF saved with .jpg extension should still decode via fallback.
+	misnamedPath := filepath.Join(dir, "actually_gif.jpg")
+	if err := createTestGif(misnamedPath, 64, 48); err != nil {
+		t.Fatalf("failed to create misnamed gif: %v", err)
+	}
+	mImg, err := OpenImageRobust(misnamedPath)
+	if err != nil {
+		t.Fatalf("OpenImageRobust failed on misnamed gif: %v", err)
+	}
+	if b := mImg.Bounds(); b.Dx() != 64 || b.Dy() != 48 {
+		t.Errorf("expected misnamed gif bounds 64x48, got %dx%d", b.Dx(), b.Dy())
 	}
 }
 

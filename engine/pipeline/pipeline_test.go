@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
+	"image/gif"
 	"image/jpeg"
 	"os"
 	"path/filepath"
@@ -326,6 +327,76 @@ func TestPipelineJfifInput(t *testing.T) {
 	}
 	if len(files) < 2 {
 		t.Errorf("Expected at least 2 slices, got %d", len(files))
+	}
+}
+
+func TestPipelineGifInput(t *testing.T) {
+	tempSrc := t.TempDir()
+	tempOut := t.TempDir()
+
+	for i := 1; i <= 2; i++ {
+		pal := color.Palette{
+			color.RGBA{R: 255, G: 255, B: 255, A: 255},
+			color.RGBA{R: uint8(i * 60), G: 100, B: 150, A: 255},
+		}
+		img := image.NewPaletted(image.Rect(0, 0, 150, 200), pal)
+		for idx := range img.Pix {
+			img.Pix[idx] = 1
+		}
+		p := filepath.Join(tempSrc, fmt.Sprintf("page_%02d.gif", i))
+		f, err := os.Create(p)
+		if err != nil {
+			t.Fatalf("Failed to create gif image: %v", err)
+		}
+		if err := gif.Encode(f, img, nil); err != nil {
+			f.Close()
+			t.Fatalf("Failed to encode gif image: %v", err)
+		}
+		f.Close()
+	}
+
+	// Stitched mode with resize and WebP output
+	opts := PipelineOptions{
+		Mode:            "single",
+		NewWidth:        120,
+		IsCustomWidth:   true,
+		SaveFormat:      "WEBP",
+		SaveQuality:     90,
+		HeightLimit:     250,
+		CurrentDate:     "2026-09-07",
+		OutputBase:      tempOut,
+		MaxWorkers:      2,
+		FilenamePattern: "[number]",
+		FilenameDigits:  2,
+	}
+
+	resPath, err := MergerImages(tempSrc, opts)
+	if err != nil {
+		t.Fatalf("MergerImages (stitched) failed with gif input: %v", err)
+	}
+	files, err := os.ReadDir(resPath)
+	if err != nil {
+		t.Fatalf("Failed to read stitched output dir: %v", err)
+	}
+	if len(files) < 2 {
+		t.Errorf("Expected at least 2 slices in stitched mode, got %d", len(files))
+	}
+
+	// No-stitch mode with WebP output
+	noStitchOut := t.TempDir()
+	optsNoStitch := opts
+	optsNoStitch.IsNoStitch = true
+	optsNoStitch.OutputBase = noStitchOut
+	resNoStitch, err := MergerImages(tempSrc, optsNoStitch)
+	if err != nil {
+		t.Fatalf("MergerImages (no-stitch) failed with gif input: %v", err)
+	}
+	noStitchFiles, err := os.ReadDir(resNoStitch)
+	if err != nil {
+		t.Fatalf("Failed to read no-stitch output dir: %v", err)
+	}
+	if len(noStitchFiles) != 2 {
+		t.Errorf("Expected 2 files in no-stitch mode, got %d", len(noStitchFiles))
 	}
 }
 

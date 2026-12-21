@@ -82,6 +82,15 @@ func TestInspectDirectory(t *testing.T) {
 	if res["status"] != "ok" || res["mode"] != "single" || res["item_count"] != 1 {
 		t.Errorf("expected ok single 1 for jfif folder, got %v", res)
 	}
+
+	// 7. Single folder with .gif image
+	gifDir := t.TempDir()
+	gifImg := filepath.Join(gifDir, "01.gif")
+	_ = os.WriteFile(gifImg, []byte("fake"), 0644)
+	res = app.InspectDirectory(gifDir)
+	if res["status"] != "ok" || res["mode"] != "single" || res["item_count"] != 1 {
+		t.Errorf("expected ok single 1 for gif folder, got %v", res)
+	}
 }
 
 func TestSaveSettingsToDiskAtomic(t *testing.T) {
